@@ -1393,6 +1393,9 @@ app.registerExtension({
       node.addDOMWidget("anima_canvas_editor", "AnimaRegionalCanvasEditor", wrap, {
         serialize: false,
         hideOnZoom: false,
+        // The editor belongs on the node. The properties panel legacy renderer
+        // would overwrite this same DOM widget's layout with the panel width.
+        hideInPanel: true,
         getMinHeight: () => 980,
       });
       node.resizable = true;
