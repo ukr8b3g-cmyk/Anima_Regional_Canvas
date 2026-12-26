@@ -96,6 +96,7 @@ function fixture(initial = "", nodeName = "AnimaRegionalInpaintCanvas") {
   document.head = new Element("head");
   document.body = new Element("body");
   const app = { graph: { setDirtyCanvas() {} }, registerExtension(value) { extension = value; } };
+  app.api = { apiURL: path => `/base/api${path}` };
   const window = new Element("window");
   window.comfyAPI = { app: { app } };
   const context = vm.createContext({
@@ -166,6 +167,17 @@ function fixture(initial = "", nodeName = "AnimaRegionalInpaintCanvas") {
   return { node, canvas, mask, button, widget, images, saved, serialize, poll, connect,
     configure, draw, window, document, intervals, timers, warnings, elements, backups };
 }
+
+test("input previews use the host API base and preserve subfolders", () => {
+  const f = fixture();
+  f.connect("folder A/赤 & 青.png");
+  f.poll();
+  const url = new URL(f.images.at(-1).src, "https://example.test");
+  assert.equal(url.pathname, "/base/api/view");
+  assert.equal(url.searchParams.get("filename"), "赤 & 青.png");
+  assert.equal(url.searchParams.get("subfolder"), "folder A");
+  assert.equal(url.searchParams.get("type"), "input");
+});
 
 test("Clear followed by immediate drawing survives late forced image completion", () => {
   const f = fixture();

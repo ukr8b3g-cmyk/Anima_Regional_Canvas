@@ -113,7 +113,7 @@ function inputViewUrl(value) {
   }
   const params = new URLSearchParams({ filename, type: "input", subfolder });
   params.set("no-cache", String(Date.now()));
-  return `/view?${params.toString()}`;
+  return app.api.apiURL(`/view?${params.toString()}`);
 }
 
 function ensureStyle() {
