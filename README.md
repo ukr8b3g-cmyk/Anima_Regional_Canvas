@@ -1,7 +1,11 @@
 # Anima Regional Canvas
 [日本語はこちら](#日本語)
 
-**Current version 2.0.6**
+**Current version 2.0.7**
+
+### If a saved mask is damaged
+
+If a saved mask is damaged, both the standard and Inpaint nodes now stop with an error. Previously, generation could continue with a blank mask. Choose **Load Canvas** to load a valid PNG, or **Clear** to discard the damaged mask and start over. Intentionally blank canvases still work as before.
 
 ### Recovering from a mask save error
 
@@ -331,7 +335,11 @@ MIT License. See [LICENSE](LICENSE).
 
 [English](#anima-regional-canvas)
 
-**現在のバージョン 2.0.6**
+**現在のバージョン 2.0.7**
+
+### 保存したマスクが壊れているとき
+
+保存したマスクが壊れているときに、白紙のまま生成が進む不具合を修正しました。通常版とInpaint版の両方で、エラーを表示して処理を止めます。正常なPNGを読み込むには「Load Canvas」を、壊れたマスクを消して描き直すには「Clear」を使ってください。空のキャンバスは引き続きそのまま使えます。
 
 ### マスクの保存に失敗したとき
 
