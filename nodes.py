@@ -170,20 +170,44 @@ def _inpaint_latent(vae, pixels, mask, grow_mask_by):
     return {"samples": vae.encode(pixels), "noise_mask": noise_mask}
 
 
+def _decode_canvas(canvas_data):
+    if canvas_data is None or canvas_data == "":
+        return None
+
+    recovery = "Use Load Canvas to restore the mask or Clear to start with a blank canvas."
+    try:
+        payload = json.loads(canvas_data)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid canvas_data JSON. {recovery}") from exc
+
+    if not isinstance(payload, dict) or not isinstance(payload.get("data_url"), str):
+        raise ValueError(f"Invalid canvas_data. Expected a data_url string. {recovery}")
+    data_url = payload["data_url"]
+    if data_url == "":
+        return None
+
+    # Keep accepting bare base64 and line breaks from older workflows.
+    header, separator, encoded = data_url.partition(",")
+    if not separator:
+        encoded = data_url
+    elif not header.lower().startswith("data:") or not header.lower().endswith(";base64"):
+        raise ValueError(f"Invalid canvas_data image URL. {recovery}")
+    try:
+        raw = base64.b64decode("".join(encoded.split()), validate=True)
+        with Image.open(io.BytesIO(raw)) as source:
+            # Pillow's PNG verifier stops at the IEND header, before its checksum.
+            if source.format == "PNG" and not raw.endswith(b"\x00\x00\x00\x00IEND\xaeB\x60\x82"):
+                raise ValueError("Incomplete PNG")
+            source.verify()
+        with Image.open(io.BytesIO(raw)) as source:
+            return source.convert("RGB")
+    except (ValueError, OSError, SyntaxError) as exc:
+        raise ValueError(f"Invalid canvas_data image. {recovery}") from exc
+
+
 def _image_from_canvas(canvas_data, width, height, batch_size):
     width, height = _latent_size(width, height)
-    image = None
-    if canvas_data:
-        try:
-            payload = json.loads(canvas_data)
-            data_url = payload.get("data_url", "")
-            if "," in data_url:
-                data_url = data_url.split(",", 1)[1]
-            raw = base64.b64decode(data_url)
-            image = Image.open(io.BytesIO(raw)).convert("RGB")
-        except Exception:
-            image = None
-
+    image = _decode_canvas(canvas_data)
     if image is None:
         image = Image.new("RGB", (width, height), (255, 255, 255))
     elif image.size != (width, height):
