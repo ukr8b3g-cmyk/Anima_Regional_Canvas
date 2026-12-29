@@ -168,6 +168,110 @@ function fixture(initial = "", nodeName = "AnimaRegionalInpaintCanvas") {
     configure, draw, window, document, intervals, timers, warnings, elements, backups };
 }
 
+function loadWorkflow(f, workflow) {
+  const values = workflow.widgets_values;
+  f.node.widgets.forEach((widget, i) => {
+    if (i in values) {
+      widget.value = values[i];
+      widget.callback?.();
+    }
+  });
+  f.node.properties = { ...workflow.properties };
+  f.node.onConfigure(workflow);
+}
+
+for (const kind of ["legacy property", "legacy widget", "current widget", "legacy backup"]) {
+  test(`${kind} preserves 300x150 paint through decode, save and reload`, () => {
+    const f = fixture();
+    const original = payload("blue", 300, 150);
+    const properties = {};
+    const values = [300, 150];
+    const index = f.node.widgets.indexOf(f.widget("canvas_data"));
+    if (kind === "legacy property") properties.arcCanvasData = original;
+    else if (kind === "legacy backup") {
+      f.backups.set("anima_regional_canvas:AnimaRegionalInpaintCanvas:1", original);
+      values[index] = "";
+    } else {
+      if (kind === "current widget") properties.arcCanvasSizeVersion = 1;
+      values[index] = original;
+    }
+    loadWorkflow(f, { properties, widgets_values: values });
+    const pending = f.serialize();
+    assert.equal(pending.widgets_values[index], original);
+    assert.deepEqual([...pending.widgets_values.slice(0, 2)], [300, 150]);
+    assert.equal(f.images.at(-1).src, JSON.parse(original).data_url);
+    f.images.at(-1).complete("blue", 300, 150);
+    for (const timer of [...f.timers.values()]) if (timer.delay === 120) timer.fn();
+    const saved = f.serialize();
+    assert.equal(saved.properties.arcCanvasData, undefined);
+    assert.equal(saved.properties.arcCanvasSizeVersion, 1);
+    assert.equal(saved.widgets_values[index], original);
+    const again = fixture();
+    loadWorkflow(again, JSON.parse(JSON.stringify(saved)));
+    again.images.at(-1).complete("blue", 300, 150);
+    assert.deepEqual([again.mask.width, again.mask.height, again.mask.color], [300, 150, "blue"]);
+    assert.equal(again.serialize().widgets_values[index], original);
+  });
+}
+
+test("workflows without canvas_data use their own dimensions and can recover a backup", () => {
+  const f = fixture();
+  loadWorkflow(f, { widgets_values: [768, 512], properties: {} });
+  assert.deepEqual([f.mask.width, f.mask.height], [768, 512]);
+  const original = payload("blue", 300, 150);
+  f.backups.set("anima_regional_canvas:AnimaRegionalInpaintCanvas:1", original);
+  loadWorkflow(f, { widgets_values: [300, 150], properties: {} });
+  assert.equal(f.saved(), original);
+  f.images.at(-1).complete("blue", 300, 150);
+  assert.equal(f.mask.color, "blue");
+});
+
+test("a current cleared canvas stays empty even with a stale legacy property", () => {
+  const f = fixture();
+  const values = [300, 150];
+  for (const cleared of ["", JSON.stringify({ version: 2, width: 300, height: 150, data_url: "" })]) {
+    values[f.node.widgets.indexOf(f.widget("canvas_data"))] = cleared;
+    loadWorkflow(f, { widgets_values: values, properties: {
+      arcCanvasSizeVersion: 1, arcCanvasData: payload("blue", 300, 150),
+    } });
+    assert.equal(f.images.length, 0);
+    assert.equal(JSON.parse(f.saved()).data_url, "");
+    assert.deepEqual([f.mask.width, f.mask.height], [300, 150]);
+  }
+});
+
+test("only the empty legacy default migrates to 1024, including a white PNG", () => {
+  for (const [version, data, width, height] of [
+    [0, "", 1024, 1024], [0, payload("white", 300, 150), 1024, 1024],
+    [1, "", 300, 150], [1, payload("white", 300, 150), 300, 150],
+  ]) {
+    const f = fixture("", "AnimaRegionalCanvas");
+    const values = [300, 150];
+    values[f.node.widgets.indexOf(f.widget("canvas_data"))] = data ||
+      JSON.stringify({ version: 2, width: 300, height: 150, data_url: "" });
+    loadWorkflow(f, { properties: { arcCanvasSizeVersion: version }, widgets_values: values });
+    if (data) f.images.at(-1)?.complete("white", 300, 150);
+    const workflow = f.serialize();
+    assert.deepEqual([f.mask.width, f.mask.height, f.mask.color], [width, height, "white"]);
+    assert.equal(JSON.parse(f.saved()).data_url, "");
+    const again = fixture();
+    loadWorkflow(again, workflow);
+    assert.deepEqual([again.mask.width, again.mask.height], [width, height]);
+  }
+});
+
+test("legacy default widgets never override a different saved mask size or a failed decode", () => {
+  const f = fixture();
+  const original = payload("red", 512, 256);
+  const values = [300, 150];
+  values[f.node.widgets.indexOf(f.widget("canvas_data"))] = JSON.stringify({ width: 300, height: 150, data_url: "" });
+  loadWorkflow(f, { properties: { arcCanvasData: original }, widgets_values: values });
+  f.images.at(-1).fail();
+  f.window.fire("blur");
+  assert.equal(f.saved(), original);
+  assert.deepEqual([...f.serialize().widgets_values.slice(0, 2)], [512, 256]);
+});
+
 test("input previews use the host API base and preserve subfolders", () => {
   const f = fixture();
   f.connect("folder A/赤 & 青.png");

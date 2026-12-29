@@ -804,10 +804,13 @@ app.registerExtension({
       function visibleCanvasBox() {
         return canvasBox.isConnected && canvasBox.clientWidth > 16 && canvasBox.clientHeight > 16;
       }
-      function safeDimension(value, fallback) {
+      function savedDimension(value, fallback) {
         const n = Math.round(Number(value));
         const base = Number.isFinite(n) && n >= 16 ? n : Math.round(Number(fallback) || 1024);
-        return Math.min(MAX_CANVAS_DIMENSION, Math.max(16, Math.floor(base / 8) * 8));
+        return Math.min(MAX_CANVAS_DIMENSION, Math.max(16, base));
+      }
+      function safeDimension(value, fallback) {
+        return Math.floor(savedDimension(value, fallback) / 8) * 8;
       }
       function markCanvasSizeInitialized() {
         node.properties.arcCanvasSizeVersion = CANVAS_SIZE_VERSION;
@@ -906,8 +909,8 @@ app.registerExtension({
       function resizeCanvasPreserve(w, h, keep = true) {
         if (removed || pendingRestorePayload !== null) return;
         cancelImageLoads();
-        w = safeDimension(w, canvas.width || lastWidth || 1024);
-        h = safeDimension(h, canvas.height || lastHeight || 1024);
+        w = savedDimension(w, canvas.width || lastWidth || 1024);
+        h = savedDimension(h, canvas.height || lastHeight || 1024);
         const oldDisplay = keep ? cloneCanvas(canvas) : null;
         const oldMask = keep ? cloneCanvas(maskCanvas) : null;
         lastWidth = w;
@@ -1218,7 +1221,7 @@ app.registerExtension({
         loadConnectedImage(true);
       });
 
-      function restoreCanvasFromText(payloadText) {
+      function restoreCanvasFromText(payloadText, migrateEmptyDefault = false) {
         if (!payloadText) return false;
         try {
           const payload = JSON.parse(payloadText);
@@ -1228,16 +1231,16 @@ app.registerExtension({
           pendingRestorePayload = payloadText;
           isRestoringCanvas = true;
           const fallback = dims();
-          if (widthW) widthW.value = safeDimension(payload.width, fallback.w);
-          if (heightW) heightW.value = safeDimension(payload.height, fallback.h);
+          if (widthW) widthW.value = savedDimension(payload.width, fallback.w);
+          if (heightW) heightW.value = savedDimension(payload.height, fallback.h);
           saveData();
           const img = new Image();
           img.onload = () => {
             if (!currentImageLoad(generation)) return;
             try {
               const fallback = dims();
-              const w = safeDimension(payload.width || img.naturalWidth || img.width, fallback.w);
-              const h = safeDimension(payload.height || img.naturalHeight || img.height, fallback.h);
+              const w = savedDimension(payload.width || img.naturalWidth || img.width, fallback.w);
+              const h = savedDimension(payload.height || img.naturalHeight || img.height, fallback.h);
               if (widthW) widthW.value = w;
               if (heightW) heightW.value = h;
               lastWidth = w;
@@ -1253,6 +1256,10 @@ app.registerExtension({
               canvasEdited = maskHasPaint();
               hasCanvasContent = canvasEdited;
               pendingRestorePayload = null;
+              if (migrateEmptyDefault && !canvasEdited && w === 300 && h === 150) {
+                resizeCanvasPreserve(1024, 1024, false);
+                return;
+              }
               fitCanvas();
               saveData({ forceBackup: canvasEdited });
             } catch (error) {
@@ -1338,33 +1345,32 @@ app.registerExtension({
           : "";
         const workflowWidgetValues = Array.isArray(workflowInfo.widgets_values)
           ? workflowInfo.widgets_values
-          : [];
+          : null;
         oldConfigure?.apply(this, arguments);
+        if (resizeTimer) clearTimeout(resizeTimer);
         node.properties = node.properties || {};
         node.properties.animaPrompts = node.properties.animaPrompts || {};
         removeLegacyInputs({ keepConnected: true });
         syncPromptTextareas();
         batchNum.value = String(Math.max(1, Math.round(Number(batchW?.value) || 1)));
-        const serializedCanvas = String(canvasData?.value || legacyCanvasData || "");
+        // An omitted slot must not pick up the canvas created on startup.
+        const canvasIndex = serializedWidgets().indexOf(canvasData);
+        const widgetCanvas = workflowWidgetValues ? workflowWidgetValues[canvasIndex] : legacyCanvasData || canvasData?.value;
+        const legacy = Number(workflowProperties.arcCanvasSizeVersion || 0) < CANVAS_SIZE_VERSION;
+        const existingCanvas = !legacy && widgetCanvas === ""
+          ? ""
+          : String(widgetCanvas || legacyCanvasData || readCanvasBackup(node));
         delete node.properties.arcCanvasData;
-        const existingCanvas = serializedCanvas || readCanvasBackup(node);
         const payloadSize = canvasPayloadDimensions(existingCanvas);
-        const workflowSizeVersion = Number(workflowProperties.arcCanvasSizeVersion || 0);
-        const legacyWidgetSize = Number(workflowWidgetValues[0]) === 300
-          && Number(workflowWidgetValues[1]) === 150;
-        const legacyDefaultSize = workflowSizeVersion < CANVAS_SIZE_VERSION && (
-          legacyWidgetSize
-          || (Number(widthW?.value) === 300 && Number(heightW?.value) === 150)
-          || (payloadSize?.width === 300 && payloadSize?.height === 150)
-        );
-        if (legacyDefaultSize) {
-          if (widthW) widthW.value = 1024;
-          if (heightW) heightW.value = 1024;
-          canvasWNum.value = "1024";
-          canvasHNum.value = "1024";
-          resetCanvas(false);
-        } else if (!restoreCanvasFromText(existingCanvas)) {
-          resetCanvas(false);
+        const width = payloadSize?.width ?? workflowWidgetValues?.[0] ?? widthW?.value;
+        const height = payloadSize?.height ?? workflowWidgetValues?.[1] ?? heightW?.value;
+        const legacyDefaultSize = legacy && Number(width) === 300 && Number(height) === 150;
+        // 300x150 was also a valid painted canvas. Decode before deciding to migrate.
+        if (!restoreCanvasFromText(existingCanvas, legacyDefaultSize)
+            && !(legacy && legacyCanvasData && legacyCanvasData !== existingCanvas
+              && restoreCanvasFromText(legacyCanvasData, legacyDefaultSize))) {
+          if (legacyDefaultSize) resizeCanvasPreserve(1024, 1024, false);
+          else resizeCanvasPreserve(width, height, false);
         }
         const configuredSplit = Number(node.properties.arcSplitRatio);
         if (Number.isFinite(configuredSplit)) currentSplitRatio = configuredSplit;
