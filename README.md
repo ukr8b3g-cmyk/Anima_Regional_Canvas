@@ -1,7 +1,11 @@
 # Anima Regional Canvas
 [日本語はこちら](#日本語)
 
-**Current version 2.0.5**
+**Current version 2.0.6**
+
+### Recovering from a mask save error
+
+Both the standard and Inpaint nodes keep the last saved mask and its dimensions if pixel readback or PNG encoding fails. If a warning appears, keep the workflow open and try saving again. After a browser canvas reset, the node reloads the last saved mask.
 
 ### Keep unreadable mask data on save
 
@@ -327,7 +331,11 @@ MIT License. See [LICENSE](LICENSE).
 
 [English](#anima-regional-canvas)
 
-**現在のバージョン 2.0.5**
+**現在のバージョン 2.0.6**
+
+### マスクの保存に失敗したとき
+
+通常版とInpaint版で、画素の読み取りやPNGへの変換に失敗したときに、前回保存したマスクと寸法を保持します。警告が出たらワークフローを開いたまま、もう一度保存してください。ブラウザーの描画領域が初期化されたときは、最後に保存できたマスクを読み戻します。
 
 ### 読み込めないマスクのデータを保持
 
