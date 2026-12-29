@@ -1,7 +1,11 @@
 # Anima Regional Canvas
 [日本語はこちら](#日本語)
 
-**Current version 2.0.4**
+**Current version 2.0.5**
+
+### Keep unreadable mask data on save
+
+If a saved mask contains unreadable JSON, the canvas now keeps the original data when you save the workflow again. This applies to both the standard and Inpaint nodes. Use Load Canvas to replace the mask with a valid PNG, or Clear to start over. Missing pixels cannot be reconstructed from damaged data.
 
 ### Undo after changing the Inpaint image
 
@@ -323,7 +327,11 @@ MIT License. See [LICENSE](LICENSE).
 
 [English](#anima-regional-canvas)
 
-**現在のバージョン 2.0.4**
+**現在のバージョン 2.0.5**
+
+### 読み込めないマスクのデータを保持
+
+保存したマスクのJSONが壊れていても、ワークフローの再保存時に元のデータを保持します。通常版とInpaint版の両方が対象です。正常なPNGに差し替えるには「Load Canvas」、描き直すには「Clear」を使ってください。欠損した画像の内容は復元できません。
 
 ### Inpaintの入力画像を変えた後のUndo
 
