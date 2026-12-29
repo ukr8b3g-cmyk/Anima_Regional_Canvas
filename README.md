@@ -1,7 +1,11 @@
 # Anima Regional Canvas
 [日本語はこちら](#日本語)
 
-**Current version 2.0.3**
+**Current version 2.0.4**
+
+### Undo after changing the Inpaint image
+
+After you change the input image, Undo restores the earlier mask on the new image, even if its dimensions changed. This also works when you use Clear to reload a different image with the same filename. You can still undo a manual resize.
 
 ### Restoring saved masks in 2.0.3
 
@@ -319,7 +323,11 @@ MIT License. See [LICENSE](LICENSE).
 
 [English](#anima-regional-canvas)
 
-**現在のバージョン 2.0.3**
+**現在のバージョン 2.0.4**
+
+### Inpaintの入力画像を変えた後のUndo
+
+入力画像を差し替えてからUndoを押すと、新しい画像の寸法に合わせて以前のマスクが戻ります。同じファイル名の画像をClearで読み込み直した場合も、古い背景には戻りません。手動で変更したキャンバスのサイズは引き続きUndoで戻せます。
 
 ### 2.0.3でのマスクの復元
 
