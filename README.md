@@ -1,7 +1,11 @@
 # Anima Regional Canvas
 [日本語はこちら](#日本語)
 
-**Current version: 2.0.1**
+**Current version 2.0.3**
+
+### Restoring saved masks in 2.0.3
+
+Reopening a workflow preserves the painted mask and its saved dimensions, including 300 × 150 canvases. Only a blank legacy canvas at the old default size migrates to 1024 × 1024. Saving and reopening a cleared canvas keeps it blank.
 
 <img width="1712" height="745" alt="Clip_7" src="https://github.com/user-attachments/assets/73c40c9b-d6b1-4eab-a3e7-0baf36a4f8af" />
 
@@ -315,7 +319,11 @@ MIT License. See [LICENSE](LICENSE).
 
 [English](#anima-regional-canvas)
 
-**現在のバージョン：2.0.1**
+**現在のバージョン 2.0.3**
+
+### 2.0.3でのマスクの復元
+
+ワークフローを開き直しても、300 × 150を含む保存済みのマスクの描画内容と寸法を保ちます。旧形式で初期サイズのままの空のキャンバスだけを1024 × 1024に移行します。描画を消して保存した場合も、古い絵が戻りません。
 
 ANIMA向けの色分けリージョナルキャンバスノードです。ComfyUI上で領域を色分けして描画し、各色に対応するプロンプトのマスク付きConditioningと、`Apply Anima LLLite`用のカラー画像を出力します。
 
