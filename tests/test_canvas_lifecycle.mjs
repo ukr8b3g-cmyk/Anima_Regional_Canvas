@@ -9,8 +9,14 @@ import test from "node:test";
 
 const root = process.env.ARC_SOURCE_ROOT || fileURLToPath(new URL("../", import.meta.url));
 const source = readFileSync(path.join(root, "web/anima_regional_canvas.js"), "utf8");
+// One-pixel PNGs keep the encoder double distinct from a failed canvas export.
+const png = color => "data:image/png;base64," + ({
+  red: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
+  blue: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC",
+  white: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC",
+})[color];
 const payload = (color = "red", width = 64, height = 64) => JSON.stringify({
-  version: 2, width, height, data_url: `data:image/png;test,${color}`,
+  version: 2, width, height, data_url: png(color),
 });
 
 function fixture(initial = "", nodeName = "AnimaRegionalInpaintCanvas") {
@@ -77,7 +83,7 @@ function fixture(initial = "", nodeName = "AnimaRegionalInpaintCanvas") {
     get height() { return this._height; }
     set height(value) { this._height = value; this.color = "white"; }
     getContext() { return this.context; }
-    toDataURL() { return `data:image/png;test,${this.color}`; }
+    toDataURL() { return png(this.color); }
   }
   class ControlledImage {
     constructor() { images.push(this); }
@@ -100,7 +106,7 @@ function fixture(initial = "", nodeName = "AnimaRegionalInpaintCanvas") {
   const window = new Element("window");
   window.comfyAPI = { app: { app } };
   const context = vm.createContext({
-    window, document, Image: ControlledImage, URLSearchParams,
+    window, document, Image: ControlledImage, URLSearchParams, atob,
     URL: { createObjectURL: () => `blob:${++sequence}`, revokeObjectURL() {} },
     localStorage: { getItem: key => backups.get(key), setItem: (key, value) => backups.set(key, value),
       removeItem: key => backups.delete(key) },
@@ -370,6 +376,133 @@ for (const action of ["disconnect", "remove", "configure"]) {
   });
 }
 
+for (const type of ["AnimaRegionalCanvas", "AnimaRegionalInpaintCanvas"]) {
+  test(`${type} restores its last saved pixels when the browser resets the drawing context`, () => {
+    const f = fixture("", type);
+    f.draw();
+    const saved = f.saved(), backup = [...f.backups];
+    f.mask.fire("contextlost");
+    f.mask.color = "white";
+    // A restored surface may be readable before the restoration handler runs.
+    f.window.fire("blur");
+    assert.equal(f.saved(), saved);
+    assert.deepEqual([...f.backups], backup);
+    f.mask.fire("contextrestored");
+    assert.equal(f.serialize().widgets_values[6], saved);
+    f.images.at(-1).complete("red");
+    assert.equal(f.mask.color, "red");
+    assert.equal(f.saved(), saved);
+    assert.deepEqual([...f.backups], backup);
+    assert.ok(f.elements.find(el => el.className === "arc-save-warning").hidden);
+    f.button("Clear").click();
+    assert.equal(JSON.parse(f.saved()).data_url, "");
+  });
+
+  for (const fault of ["read", "lost context", "empty URL", "invalid PNG", "truncated PNG", "encode"]) {
+    test(`${type} keeps its last workflow and backup after ${fault} and retries the next save`, () => {
+      const f = fixture("", type);
+      f.draw();
+      const saved = f.saved(), backup = [...f.backups], index = f.node.widgets.indexOf(f.widget("canvas_data"));
+      assert.equal(JSON.parse(saved).data_url, png("red"));
+      const read = f.mask.context.getImageData, encode = f.mask.toDataURL;
+      if (fault === "read") f.mask.context.getImageData = () => { throw Error("read failed"); };
+      if (fault === "lost context") {
+        f.mask.context.isContextLost = () => true;
+        f.mask.context.getImageData = () => ({ data: [255,255,255,255] });
+      }
+      if (fault === "empty URL") f.mask.toDataURL = () => "data:,";
+      if (fault === "invalid PNG") f.mask.toDataURL = () => "data:image/png;base64,YmFk";
+      if (fault === "truncated PNG") f.mask.toDataURL = () => png("blue").slice(0, -12);
+      if (fault === "encode") f.mask.toDataURL = () => { throw Error("encode failed"); };
+      f.mask.color = "blue";
+      f.window.fire("blur");
+      f.document.visibilityState = "hidden";
+      f.document.fire("visibilitychange");
+      assert.equal(f.serialize().widgets_values[index], saved);
+      assert.equal(f.saved(), saved);
+      assert.deepEqual([...f.backups], backup);
+      assert.equal(f.warnings.length, 1);
+      const warning = f.elements.find(el => el.className === "arc-save-warning");
+      assert.equal(warning.hidden, false);
+      f.mask.context.getImageData = read;
+      f.mask.context.isContextLost = () => false;
+      f.mask.toDataURL = encode;
+      assert.equal(JSON.parse(f.serialize().widgets_values[index]).data_url, png("blue"));
+      assert.equal(warning.hidden, true);
+      assert.equal([...f.backups.values()][0], f.saved());
+      f.button("Clear").click();
+      assert.equal(JSON.parse(f.saved()).data_url, "");
+      assert.equal(f.backups.size, 0);
+    });
+  }
+}
+
+test("A failed download encoder reports the error without retrying recursively or losing the mask", () => {
+  const f = fixture();
+  f.draw();
+  const saved = f.saved(), warning = f.elements.find(el => el.className === "arc-save-warning");
+  for (const encode of [done => done(null), () => { throw Error("cannot encode"); }]) {
+    let calls = 0;
+    f.mask.toBlob = done => { calls++; encode(done); };
+    f.button("Save Canvas").click();
+    assert.equal(calls, 1);
+    assert.equal(warning.hidden, false);
+    assert.equal(f.saved(), saved);
+    assert.equal(f.serialize().widgets_values[6], saved);
+    assert.equal(warning.hidden, true);
+  }
+});
+
+test("Clear during a context loss is not undone by restoration", () => {
+  const f = fixture();
+  f.draw();
+  f.mask.fire("contextlost");
+  f.button("Clear").click();
+  f.mask.fire("contextrestored");
+  assert.equal(f.images.length, 0);
+  assert.equal(JSON.parse(f.saved()).data_url, "");
+  assert.equal(f.backups.size, 0);
+});
+
+test("Failed PNG export keeps workflow dimensions paired with the saved mask until retry", () => {
+  const f = fixture();
+  f.draw();
+  const saved = f.saved(), encode = f.mask.toDataURL;
+  f.mask.toDataURL = () => "data:,";
+  const width = f.elements.find(el => el.title === "Canvas width. Apply on change or Enter.");
+  width.value = "128"; width.fire("change");
+  assert.deepEqual([...f.serialize().widgets_values.slice(0, 2)], [64, 64]);
+  assert.equal(f.saved(), saved);
+  f.mask.toDataURL = encode;
+  assert.equal(f.serialize().widgets_values[0], 128);
+  assert.equal(JSON.parse(f.saved()).width, 128);
+});
+
+test("A failed mask read cannot erase paint while switching the Inpaint source", () => {
+  const f = fixture();
+  f.draw();
+  const saved = f.saved(), read = f.mask.context.getImageData;
+  f.mask.context.getImageData = () => { throw Error("unreadable"); };
+  f.connect("new.png"); f.images.at(-1).complete("B", 192, 128);
+  assert.equal(f.saved(), saved);
+  assert.equal(f.mask.color, "red");
+  f.mask.context.getImageData = read;
+  f.poll(); f.images.at(-1).complete("B", 192, 128);
+  assert.deepEqual([f.mask.width, f.mask.height, f.mask.color], [192, 128, "red"]);
+});
+
+test("Unreadable legacy pixels do not qualify as an empty 300x150 canvas", () => {
+  const f = fixture(), read = f.mask.context.getImageData;
+  const original = payload("red", 300, 150);
+  loadWorkflow(f, { properties: {arcCanvasData: original}, widgets_values: [300, 150] });
+  f.mask.context.getImageData = () => { throw Error("unreadable"); };
+  f.images.at(-1).complete("red", 300, 150);
+  assert.equal(f.saved(), original);
+  assert.deepEqual([f.mask.width, f.mask.height], [300, 150]);
+  f.mask.context.getImageData = read;
+  assert.equal(f.serialize().widgets_values[f.node.widgets.indexOf(f.widget("canvas_data"))], original);
+});
+
 test("restore waiting preserves original workflow and queue widget through save hooks", () => {
   const original = payload("red", 128, 64);
   const f = fixture(original);
@@ -388,7 +521,7 @@ test("restore waiting preserves original workflow and queue widget through save 
   f.images[0].complete("red", 128, 64);
   assert.equal(f.mask.color, "red");
   f.draw();
-  assert.equal(JSON.parse(f.saved()).data_url, "data:image/png;test,red");
+  assert.equal(JSON.parse(f.saved()).data_url, png("red"));
 });
 
 test("reconfigure supersedes restore; original response cannot replace latest payload", () => {
@@ -574,7 +707,7 @@ test("painted regions survive automatic connected-image change", () => {
   f.connect("B.png"); f.images.at(-1).complete("B", 128, 64);
   assert.equal(f.mask.color, "red");
   assert.equal(f.canvas.width, 128);
-  assert.equal(JSON.parse(f.saved()).data_url, "data:image/png;test,red");
+  assert.equal(JSON.parse(f.saved()).data_url, png("red"));
 });
 
 for (const [width, height] of [[64, 64], [128, 96]]) {

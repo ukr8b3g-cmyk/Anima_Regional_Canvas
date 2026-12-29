@@ -223,10 +223,10 @@ app.registerExtension({
         workflowNode.widgets_values = workflowNode.widgets_values || [];
         workflowNode.widgets_values[index] = value;
       }
-      function writeSerializedValues(workflowNode) {
+      function writeSerializedValues(workflowNode, saved) {
         savePrompts();
-        setSerializedWidgetValue(workflowNode, "width", Number(widthW?.value ?? 1024));
-        setSerializedWidgetValue(workflowNode, "height", Number(heightW?.value ?? 1024));
+        setSerializedWidgetValue(workflowNode, "width", Number(saved?.width ?? widthW?.value ?? 1024));
+        setSerializedWidgetValue(workflowNode, "height", Number(saved?.height ?? heightW?.value ?? 1024));
         setSerializedWidgetValue(workflowNode, "batch_size", Number(batchW?.value ?? batchNum?.value ?? 1));
         for (const name of promptNames) {
           setSerializedWidgetValue(workflowNode, name, promptValue(name));
@@ -272,7 +272,12 @@ app.registerExtension({
       toolbarBrush.className = "arc-toolbar-row brush";
       const toolbarColor = document.createElement("div");
       toolbarColor.className = "arc-toolbar-row color";
-      toolbar.append(toolbarTop, toolbarBrush, toolbarColor);
+      const saveWarning = document.createElement("span");
+      saveWarning.className = "arc-save-warning";
+      saveWarning.setAttribute("role", "alert");
+      saveWarning.hidden = true;
+      saveWarning.textContent = "Mask not saved. Keep this workflow open and retry saving.";
+      toolbar.append(toolbarTop, toolbarBrush, toolbarColor, saveWarning);
       const mode = document.createElement("span");
       mode.className = "arc-small";
       mode.textContent = "Standard";
@@ -523,10 +528,10 @@ app.registerExtension({
         return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
       }
       function downloadMaskCanvas() {
-        if (pendingRestorePayload !== null) return;
-        saveData();
+        if (pendingRestorePayload !== null || saveData() === false) return;
         const filename = `anima_regional_canvas_${timestamp()}_${maskCanvas.width}x${maskCanvas.height}.png`;
-        downloadCanvasAs(filename, "image/png");
+        try { downloadCanvasAs(filename, "image/png"); }
+        catch (_) { warnSaveFailure(); }
       }
       function downloadCanvasAs(filename, mimeType, quality) {
         const saveUrl = (url) => {
@@ -540,7 +545,7 @@ app.registerExtension({
         if (maskCanvas.toBlob) {
           maskCanvas.toBlob((blob) => {
             if (!blob) {
-              downloadCanvasAs(filename.replace(/\.webp$/i, ".png"), "image/png");
+              warnSaveFailure();
               return;
             }
             const url = URL.createObjectURL(blob);
@@ -548,7 +553,9 @@ app.registerExtension({
             setTimeout(() => URL.revokeObjectURL(url), 1000);
           }, mimeType, quality);
         } else {
-          saveUrl(maskCanvas.toDataURL(mimeType, quality));
+          const url = maskPng();
+          if (url) saveUrl(url);
+          else warnSaveFailure();
         }
       }
       function loadCanvasFile(file) {
@@ -785,6 +792,7 @@ app.registerExtension({
       let imageLoadGeneration = 0;
       let pendingInputImageKey = "";
       let pendingRestorePayload = null;
+      let maskContextLost = false;
       let loadingCanvasFile = false;
       let removed = false;
       function cancelImageLoads(discardRestore = false) {
@@ -853,6 +861,20 @@ app.registerExtension({
           syncCanvasSize(true, force);
         }, 120);
       }
+      function warnSaveFailure() {
+        if (saveWarning.hidden) console.warn("Anima Regional Canvas: mask read or PNG export failed; previous data was kept.");
+        saveWarning.hidden = false;
+        return false;
+      }
+      function maskPng() {
+        try {
+          const url = maskCanvas.toDataURL("image/png");
+          // Reject empty or truncated exports without decoding the full PNG again.
+          if (url.startsWith("data:image/png;base64,iVBORw0KGgoAAAANSUhEUg") &&
+              atob(url.slice(-16)).endsWith("IEND\xae\x42\x60\x82")) return url;
+        } catch (_) {}
+        return null;
+      }
       function saveData(options = {}) {
         if (removed) return;
         // Queue and workflow serialization may run before image decode completes.
@@ -861,13 +883,17 @@ app.registerExtension({
           delete node.properties.arcCanvasData;
           return;
         }
-        const painted = maskHasPaint();
+        const painted = options.clearBackup ? false : maskHasPaint();
+        if (painted === null) return warnSaveFailure();
+        const dataUrl = painted ? maskPng() : "";
+        if (dataUrl === null) return warnSaveFailure();
+        saveWarning.hidden = true;
         markCanvasSizeInitialized();
         const payload = JSON.stringify({
           version: 2,
           width: maskCanvas.width,
           height: maskCanvas.height,
-          data_url: painted ? maskCanvas.toDataURL("image/png") : "",
+          data_url: dataUrl,
         });
         if (canvasData) canvasData.value = payload;
         delete node.properties.arcCanvasData;
@@ -941,7 +967,7 @@ app.registerExtension({
         maskCtx.fillRect(0, 0, w, h);
         if (oldDisplay && oldDisplay.width && oldDisplay.height) ctx.drawImage(oldDisplay, 0, 0, w, h);
         if (oldMask && oldMask.width && oldMask.height) maskCtx.drawImage(oldMask, 0, 0, w, h);
-        canvasEdited = keep ? maskHasPaint() : false;
+        canvasEdited = keep && maskHasPaint() !== false;
         hasCanvasContent = hasCanvasContent || canvasEdited;
         fitCanvas();
       }
@@ -970,11 +996,13 @@ app.registerExtension({
       }
       function maskHasPaint() {
         try {
+          if (maskContextLost || maskCtx.isContextLost?.()) return null;
           const data = maskCtx.getImageData(0, 0, maskCanvas.width, maskCanvas.height).data;
+          if (!data.length) return null;
           for (let i = 0; i < data.length; i += 4) {
             if (data[i] < 250 || data[i + 1] < 250 || data[i + 2] < 250) return true;
           }
-        } catch (_) {}
+        } catch (_) { return null; }
         return false;
       }
       function drawMaskOverlay(targetCtx, sourceMask, width, height) {
@@ -1028,8 +1056,9 @@ app.registerExtension({
           if (!currentImageLoad(generation)) return;
           pendingInputImageKey = "";
           if (drawing || connectedImageSource()?.key !== source.key) return;
-          const oldMask = cloneCanvas(maskCanvas);
           const hadPaint = maskHasPaint();
+          if (hadPaint === null) return warnSaveFailure();
+          const oldMask = cloneCanvas(maskCanvas);
           const w = safeDimension(img.naturalWidth || img.width, 1024);
           const h = safeDimension(img.naturalHeight || img.height, 1024);
           if (widthW) widthW.value = w;
@@ -1064,7 +1093,7 @@ app.registerExtension({
             drawMaskOverlay(ctx, maskCanvas, w, h);
           }
           lastInputImageKey = source.key;
-          canvasEdited = maskHasPaint();
+          canvasEdited = maskHasPaint() !== false;
           hasCanvasContent = hasCanvasContent || canvasEdited;
           fitCanvas();
           saveData();
@@ -1235,7 +1264,7 @@ app.registerExtension({
           ctx.clearRect(0, 0, prev.width, prev.height);
           ctx.drawImage(background, 0, 0, prev.width, prev.height);
         }
-        canvasEdited = maskHasPaint();
+        canvasEdited = maskHasPaint() !== false;
         if (!edit.display && canvasEdited) drawMaskOverlay(ctx, maskCanvas, prev.width, prev.height);
         fitCanvas();
         saveData();
@@ -1290,7 +1319,7 @@ app.registerExtension({
               maskCtx.fillStyle = "#ffffff"; maskCtx.fillRect(0, 0, w, h);
               ctx.drawImage(img, 0, 0, w, h);
               maskCtx.drawImage(img, 0, 0, w, h);
-              canvasEdited = maskHasPaint();
+              canvasEdited = maskHasPaint() !== false;
               hasCanvasContent = canvasEdited;
               pendingRestorePayload = null;
               if (migrateEmptyDefault && !canvasEdited && w === 300 && h === 150) {
@@ -1337,6 +1366,23 @@ app.registerExtension({
         else resizeCanvasPreserve(width, height, false);
       }
 
+      maskCanvas.addEventListener("contextlost", () => {
+        if (removed) return;
+        maskContextLost = true;
+        drawing = false;
+        lastPoint = null;
+        warnSaveFailure();
+      });
+      maskCanvas.addEventListener("contextrestored", () => {
+        if (removed || !maskContextLost) return;
+        maskContextLost = false;
+        // The browser recreated a blank bitmap. A newer workflow or an explicit
+        // Clear during the loss takes precedence over the previously drawn mask.
+        if (pendingRestorePayload !== null) return;
+        lastInputImageKey = "";
+        restoreOrReset(canvasData?.value, widthW?.value, heightW?.value);
+      });
+
       const existing = canvasData?.value || node.properties.arcCanvasData || readCanvasBackup(node);
       const initialSize = dims();
       restoreOrReset(existing, initialSize.w, initialSize.h);
@@ -1359,8 +1405,8 @@ app.registerExtension({
 
       const oldSerialize = node.onSerialize;
       node.onSerialize = function (workflowNode) {
-        saveData();
-        writeSerializedValues(workflowNode);
+        const saved = saveData() === false ? canvasPayloadDimensions(canvasData?.value) : null;
+        writeSerializedValues(workflowNode, saved);
         oldSerialize?.apply(this, arguments);
         if (workflowNode) {
           workflowNode.properties = workflowNode.properties || {};
@@ -1369,7 +1415,7 @@ app.registerExtension({
           workflowNode.properties.arcSplitRatio = currentSplitRatio;
           delete workflowNode.properties.arcCanvasData;
           delete node.properties.arcCanvasData;
-          writeSerializedValues(workflowNode);
+          writeSerializedValues(workflowNode, saved);
         }
       };
 
@@ -1390,6 +1436,7 @@ app.registerExtension({
       const oldConfigure = node.onConfigure;
       node.onConfigure = function () {
         cancelImageLoads(true);
+        saveWarning.hidden = true;
         history.length = 0;
         undoBackground = null;
         lastInputImageKey = "";
