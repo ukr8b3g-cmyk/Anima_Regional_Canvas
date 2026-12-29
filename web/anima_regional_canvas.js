@@ -917,6 +917,10 @@ app.registerExtension({
       function resizeCanvasPreserve(w, h, keep = true) {
         if (removed || pendingRestorePayload !== null) return;
         cancelImageLoads();
+        resizeSurface(w, h, keep);
+        saveData();
+      }
+      function resizeSurface(w, h, keep) {
         w = savedDimension(w, canvas.width || lastWidth || 1024);
         h = savedDimension(h, canvas.height || lastHeight || 1024);
         const oldDisplay = keep ? cloneCanvas(canvas) : null;
@@ -940,7 +944,6 @@ app.registerExtension({
         canvasEdited = keep ? maskHasPaint() : false;
         hasCanvasContent = hasCanvasContent || canvasEdited;
         fitCanvas();
-        saveData();
       }
       function resizeFromToolbar() {
         if (pendingRestorePayload !== null) return;
@@ -950,10 +953,6 @@ app.registerExtension({
         canvasHNum.value = String(h);
         pushHistory();
         resizeCanvasPreserve(w, h, true);
-      }
-      function resetCanvas(keep = false) {
-        const { w, h } = dims();
-        resizeCanvasPreserve(w, h, keep);
       }
       function fitCanvas() {
         if (!visibleCanvasBox()) return;
@@ -1257,11 +1256,13 @@ app.registerExtension({
         loadConnectedImage(true);
       });
 
+      // true starts a decode, false is an empty canvas, null means unreadable data.
       function restoreCanvasFromText(payloadText, migrateEmptyDefault = false) {
         if (!payloadText) return false;
         try {
           const payload = JSON.parse(payloadText);
-          if (!payload?.data_url) return false;
+          if (payload?.data_url === "") return false;
+          if (typeof payload?.data_url !== "string" || !payload.data_url.trim()) return null;
           cancelImageLoads(true);
           const generation = imageLoadGeneration;
           pendingRestorePayload = payloadText;
@@ -1312,16 +1313,33 @@ app.registerExtension({
           img.src = payload.data_url;
           return true;
         } catch (_) {
-          return false;
+          return null;
         }
       }
 
-      const existing = canvasData?.value || node.properties.arcCanvasData || readCanvasBackup(node);
-      if (existing) {
-        if (!restoreCanvasFromText(existing)) resetCanvas(false);
-      } else {
-        resetCanvas(false);
+      function restoreOrReset(text, width, height, migrate = false, legacyText = "") {
+        const primary = restoreCanvasFromText(text, migrate);
+        if (primary) return;
+        const fallback = legacyText && legacyText !== text
+          ? restoreCanvasFromText(legacyText, migrate) : false;
+        if (fallback) return;
+        if (primary === null || fallback === null) {
+          // Keep the original serialized value and any local backup, even on blur or resize.
+          cancelImageLoads(true);
+          pendingRestorePayload = primary === null ? text : legacyText;
+          hasCanvasContent = false;
+          resizeSurface(width, height, false);
+          saveData();
+          console.warn("Anima Regional Canvas: invalid canvas data was kept. Use Load Canvas or Clear to replace it.");
+          return;
+        }
+        if (migrate) resizeCanvasPreserve(1024, 1024, false);
+        else resizeCanvasPreserve(width, height, false);
       }
+
+      const existing = canvasData?.value || node.properties.arcCanvasData || readCanvasBackup(node);
+      const initialSize = dims();
+      restoreOrReset(existing, initialSize.w, initialSize.h);
 
       const oldWidth = widthW?.callback;
       const oldHeight = heightW?.callback;
@@ -1405,12 +1423,7 @@ app.registerExtension({
         const height = payloadSize?.height ?? workflowWidgetValues?.[1] ?? heightW?.value;
         const legacyDefaultSize = legacy && Number(width) === 300 && Number(height) === 150;
         // 300x150 was also a valid painted canvas. Decode before deciding to migrate.
-        if (!restoreCanvasFromText(existingCanvas, legacyDefaultSize)
-            && !(legacy && legacyCanvasData && legacyCanvasData !== existingCanvas
-              && restoreCanvasFromText(legacyCanvasData, legacyDefaultSize))) {
-          if (legacyDefaultSize) resizeCanvasPreserve(1024, 1024, false);
-          else resizeCanvasPreserve(width, height, false);
-        }
+        restoreOrReset(existingCanvas, width, height, legacyDefaultSize, legacy ? legacyCanvasData : "");
         const configuredSplit = Number(node.properties.arcSplitRatio);
         if (Number.isFinite(configuredSplit)) currentSplitRatio = configuredSplit;
         requestAnimationFrame(() => {

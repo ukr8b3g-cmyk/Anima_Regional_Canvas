@@ -415,6 +415,56 @@ test("restore failure preserves payload until explicit Clear and releases loadin
   assert.equal(f.mask.color, "red");
 });
 
+for (const type of ["AnimaRegionalCanvas", "AnimaRegionalInpaintCanvas"]) {
+  test(`${type} keeps damaged JSON through save, reload and failed file replacement until Clear`, () => {
+    const original = payload("red", 512, 384).slice(0, -2);
+    const f = fixture("", type);
+    const index = f.node.widgets.indexOf(f.widget("canvas_data"));
+    const values = [512, 384];
+    values[index] = original;
+    f.draw();
+    const backups = [...f.backups];
+    loadWorkflow(f, { properties: { arcCanvasSizeVersion: 1 }, widgets_values: values });
+    f.draw(); f.window.fire("blur"); f.poll();
+    const saved = f.serialize();
+    assert.equal(saved.widgets_values[index], original);
+    assert.deepEqual([...saved.widgets_values.slice(0, 2)], [512, 384]);
+    assert.deepEqual([...f.backups], backups);
+    assert.equal(f.warnings.length, 1);
+    assert.equal(f.mask.color, "white");
+    const again = fixture("", type);
+    loadWorkflow(again, saved);
+    const input = again.elements.find(element => element.type === "file");
+    input.files = [{type: "image/png"}];
+    input.fire("change"); again.images.at(-1).fail();
+    assert.equal(again.serialize().widgets_values[index], original);
+    again.button("Clear").click();
+    assert.deepEqual(JSON.parse(again.saved()), { version: 2, width: 512, height: 384, data_url: "" });
+    again.draw();
+    assert.equal(again.mask.color, "red");
+  });
+}
+
+test("malformed startup and legacy payloads are protected, valid replacements still win", () => {
+  const original = '{"width":300,"height":150,"data_url":null}';
+  const f = fixture(original);
+  const index = f.node.widgets.indexOf(f.widget("canvas_data"));
+  assert.equal(f.serialize().widgets_values[index], original);
+  const values = [300, 150];
+  values[index] = "";
+  loadWorkflow(f, { properties: { arcCanvasData: original }, widgets_values: values });
+  assert.equal(f.serialize().widgets_values[index], original);
+  assert.deepEqual([f.mask.width, f.mask.height], [300, 150]);
+  const input = f.elements.find(element => element.type === "file");
+  input.files = [{type: "image/png"}]; input.fire("change");
+  f.images.at(-1).complete("blue", 256, 128);
+  assert.equal(f.saved(), payload("blue", 256, 128));
+  values[index] = "broken";
+  loadWorkflow(f, { properties: { arcCanvasData: payload("red", 300, 150) }, widgets_values: values });
+  f.images.at(-1).complete("red", 300, 150);
+  assert.equal(f.saved(), payload("red", 300, 150));
+});
+
 test("Clear and removal invalidate pending restore callbacks", () => {
   for (const action of ["clear", "remove"]) {
     const f = fixture(payload("red"));
