@@ -527,6 +527,89 @@ test("painted regions survive automatic connected-image change", () => {
   assert.equal(JSON.parse(f.saved()).data_url, "data:image/png;test,red");
 });
 
+for (const [width, height] of [[64, 64], [128, 96]]) {
+  test(`Undo across an input switch retains the ${width}x${height} background and undoes paint`, () => {
+    const f = fixture();
+    f.connect("A.png"); f.images.at(-1).complete("A");
+    f.draw();
+    f.node.source.widgets[0].value = "B.png"; f.poll();
+    f.images.at(-1).complete("B", width, height);
+    assert.equal(f.mask.color, "red");
+    f.button("Undo").click(); f.poll();
+    assert.deepEqual([f.canvas.color, f.mask.color], ["B", "white"]);
+    assert.deepEqual([f.widget("width").value, f.widget("height").value], [width, height]);
+    const saved = JSON.parse(f.saved());
+    assert.deepEqual([saved.width, saved.height, saved.data_url], [width, height, ""]);
+    assert.equal(f.images.length, 2);
+  });
+}
+
+for (const [width, height] of [[64, 64], [128, 96]]) {
+  test(`Clear reload at the same path retains the refreshed ${width}x${height} input across Undo`, () => {
+    const f = fixture();
+    f.connect("current.png"); f.images.at(-1).complete("A");
+    f.draw(); f.button("Clear").click();
+    f.images.at(-1).complete("B", width, height);
+    f.button("Undo").click();
+    assert.deepEqual([f.mask.color, f.mask.width, f.mask.height], ["red", width, height]);
+    f.button("Undo").click(); f.poll();
+    assert.deepEqual([f.canvas.color, f.canvas.width, f.canvas.height], ["B", width, height]);
+    assert.deepEqual([...f.serialize().widgets_values.slice(0, 2)], [width, height]);
+  });
+}
+
+test("reloading the same input on Clear preserves the manual resize Undo steps", () => {
+  const f = fixture();
+  f.connect("A.png"); f.images.at(-1).complete("A");
+  const width = f.elements.find(element => element.title === "Canvas width. Apply on change or Enter.");
+  width.value = "128"; width.fire("change");
+  f.button("Clear").click(); f.images.at(-1).complete("A");
+  f.button("Undo").click();
+  assert.deepEqual([f.canvas.width, f.canvas.color], [128, "A"]);
+  f.button("Undo").click();
+  assert.deepEqual([f.canvas.width, f.canvas.color], [64, "A"]);
+});
+
+test("Undo maps earlier paint onto only the latest successfully connected background", () => {
+  const f = fixture();
+  f.connect("A.png"); f.images.at(-1).complete("A");
+  f.draw(); f.button("Clear").click();
+  const late = f.images.at(-1);
+  f.connect("B.png"); f.images.at(-1).complete("B", 192, 128);
+  f.connect("C.png"); f.images.at(-1).complete("C", 128, 96);
+  late.complete("A");
+  const width = f.elements.find(element => element.title === "Canvas width. Apply on change or Enter.");
+  width.value = "256"; width.fire("change");
+  f.button("Undo").click();
+  assert.deepEqual([f.canvas.width, f.canvas.color], [128, "C"]);
+  f.button("Undo").click();
+  assert.deepEqual([f.mask.width, f.mask.height, f.mask.color], [128, 96, "red"]);
+  f.button("Undo").click();
+  assert.deepEqual([f.canvas.width, f.canvas.height, f.canvas.color, f.mask.color], [128, 96, "C", "white"]);
+});
+
+test("a failed input load leaves working Undo intact and reconfiguration starts new history", () => {
+  const f = fixture();
+  f.connect("A.png"); f.images.at(-1).complete("A"); f.draw();
+  f.connect("B.png"); f.images.at(-1).fail();
+  f.button("Undo").click();
+  assert.equal(f.canvas.color, "A");
+  f.draw(); f.configure(payload("blue", 192, 128));
+  f.images.at(-1).complete("blue", 192, 128);
+  f.button("Undo").click();
+  assert.deepEqual([f.canvas.color, f.mask.color, f.canvas.width], ["blue", "blue", 192]);
+});
+
+test("a full-budget edit evicts older masks and their shared background", () => {
+  const f = fixture();
+  f.connect("A.png"); f.images.at(-1).complete("A");
+  f.draw();
+  f.connect("B.png"); f.images.at(-1).complete("B", 4096, 4096);
+  f.draw();
+  f.button("Undo").click(); f.button("Undo").click();
+  assert.deepEqual([f.canvas.width, f.mask.height, f.mask.color], [4096, 4096, "red"]);
+});
+
 test("Undo restores dimensions as well as paint after toolbar resize", () => {
   const f = fixture();
   f.draw();

@@ -773,11 +773,12 @@ app.registerExtension({
       wrap.appendChild(main);
 
       const history = [];
-      let historyBytes = 0;
+      let undoBackground = null;
       let resizeTimer = null;
       let lastWidth = null;
       let lastHeight = null;
       let lastInputImageKey = "";
+      let lastInputSize = null;
       let canvasEdited = false;
       let hasCanvasContent = false;
       let isRestoringCanvas = false;
@@ -878,6 +879,17 @@ app.registerExtension({
         hasCanvasContent = painted || canvasEdited || hasCanvasContent;
         markDirty();
       }
+      function trimHistory() {
+        // Older masks share one clean background after an input switch.
+        let historyBytes = history.reduce((sum, entry) => sum + entry.bytes, 0);
+        while (history.length) {
+          if (history[0].display) undoBackground = null;
+          const baseBytes = undoBackground ? undoBackground.width * undoBackground.height * 4 : 0;
+          if (history.length <= HISTORY_LIMIT && historyBytes + baseBytes <= HISTORY_MEMORY_BUDGET) return;
+          historyBytes -= history.shift().bytes;
+        }
+        undoBackground = null;
+      }
       function pushHistory() {
         const width = canvas.width;
         const height = canvas.height;
@@ -891,11 +903,7 @@ app.registerExtension({
             display: ctx.getImageData(0, 0, width, height),
             mask: maskCtx.getImageData(0, 0, width, height),
           });
-          historyBytes += bytes;
-          while (history.length > HISTORY_LIMIT || historyBytes > HISTORY_MEMORY_BUDGET) {
-            const removed = history.shift();
-            historyBytes = Math.max(0, historyBytes - Number(removed?.bytes || 0));
-          }
+          trimHistory();
         } catch (_) {}
       }
       function cloneCanvas(src) {
@@ -1037,6 +1045,19 @@ app.registerExtension({
           maskCtx.imageSmoothingEnabled = false;
           ctx.clearRect(0, 0, w, h);
           ctx.drawImage(img, 0, 0, w, h);
+          // Clear can reload different pixels from the same path. Always refresh
+          // the backdrop, but keep manual resize steps for an unchanged input size.
+          const remap = source.key !== lastInputImageKey || w !== lastInputSize?.width || h !== lastInputSize?.height;
+          lastInputSize = { width: w, height: h };
+          if (history.length) {
+            undoBackground = cloneCanvas(canvas);
+            for (const entry of history) {
+              if (remap) entry.inputSize = lastInputSize;
+              entry.display = null;
+              entry.bytes = entry.width * entry.height * 4;
+            }
+            trimHistory();
+          }
           maskCtx.fillStyle = "#ffffff";
           maskCtx.fillRect(0, 0, w, h);
           if (oldMask && hadPaint) {
@@ -1181,10 +1202,12 @@ app.registerExtension({
 
       undo.addEventListener("click", () => {
         if (removed || pendingRestorePayload !== null) return;
-        const prev = history.pop();
-        if (!prev) return;
+        const edit = history.pop();
+        if (!edit) return;
         cancelImageLoads();
-        historyBytes = Math.max(0, historyBytes - Number(prev.bytes || 0));
+        const prev = edit.inputSize || edit;
+        const background = undoBackground;
+        trimHistory();
         if (canvas.width !== prev.width || canvas.height !== prev.height) {
           lastWidth = prev.width;
           lastHeight = prev.height;
@@ -1199,9 +1222,22 @@ app.registerExtension({
           ctx.imageSmoothingEnabled = false;
           maskCtx.imageSmoothingEnabled = false;
         }
-        ctx.putImageData(prev.display, 0, 0);
-        maskCtx.putImageData(prev.mask, 0, 0);
+        if (edit.display) {
+          ctx.putImageData(edit.display, 0, 0);
+          maskCtx.putImageData(edit.mask, 0, 0);
+        } else {
+          const mask = document.createElement("canvas");
+          mask.width = edit.width;
+          mask.height = edit.height;
+          mask.getContext("2d").putImageData(edit.mask, 0, 0);
+          maskCtx.fillStyle = "#ffffff";
+          maskCtx.fillRect(0, 0, prev.width, prev.height);
+          maskCtx.drawImage(mask, 0, 0, prev.width, prev.height);
+          ctx.clearRect(0, 0, prev.width, prev.height);
+          ctx.drawImage(background, 0, 0, prev.width, prev.height);
+        }
         canvasEdited = maskHasPaint();
+        if (!edit.display && canvasEdited) drawMaskOverlay(ctx, maskCanvas, prev.width, prev.height);
         fitCanvas();
         saveData();
       });
@@ -1336,6 +1372,9 @@ app.registerExtension({
       const oldConfigure = node.onConfigure;
       node.onConfigure = function () {
         cancelImageLoads(true);
+        history.length = 0;
+        undoBackground = null;
+        lastInputImageKey = "";
         drawing = false;
         lastPoint = null;
         const workflowInfo = arguments[0] || {};
@@ -1425,7 +1464,7 @@ app.registerExtension({
         if (resizeTimer) clearTimeout(resizeTimer);
         if (sourcePoll) clearTimeout(sourcePoll);
         history.length = 0;
-        historyBytes = 0;
+        undoBackground = null;
         window.removeEventListener("blur", saveData);
         document.removeEventListener("visibilitychange", flushOnVisibilityChange);
         canvasResizeObserver?.disconnect?.();
